@@ -20,6 +20,7 @@ log_length = -1.09
 length = np.exp(log_length)
 log_sigma_v = 3.0
 sigma_v = np.exp(log_sigma_v)
+log_noise = -6.0
 
 ####################################################################
 
@@ -28,42 +29,47 @@ with np.load("data/rmd17_benzene.npz") as dataset:
     energies = dataset["energies"]
     forces = dataset["forces"]
     symbols = ["C"]*6 +["H"]*6
-    structures = [Atoms(symbols=symbols, positions=coordinates[i, ...]) for i in range(coordinates.shape[0]) if i<2]
+    structures = [Atoms(symbols=symbols, positions=coordinates[i, ...]) for i in range(coordinates.shape[0]) if i<3]
     for i in range(len(structures)):
         calc = SinglePointCalculator(structures[i], forces=forces[i,...], energy=energies[i])
         structures[i].calc = calc
 
 
-
 derivatives, descriptors = soap.derivatives(list(structures), return_descriptor=True, attach=True)
 print(derivatives.shape, descriptors.shape)
 
-
 X_1 = descriptors[0,...]
 X_2 = descriptors[1,...]
+X_3 = descriptors[2,...]
 
 print(derivatives[0,0,0,:,:])
 
 N_at, D = X_1.shape
 print(X_1[0,48])
 
-def get_kernel(X_1, X_2):
-    distances = X_1[:, None, :] - X_2[None, :, :]
-    exponent = -0.5*np.sum((distances)**2, axis=-1)/length**2
+def get_kernel(X_test:np.ndarray, X_train:np.ndarray):
+    """
+    Vectorized kernel for 1 test struct: (N_atoms_test, D), train structs ndarray: (M, N_atoms_train, D)
+    """
+    distances = X_test[None, :, None, :] - X_train[:, None, :, :]
+    exponent = -0.5 * np.sum(distances**2, axis=-1)/length**2
     K = np.exp(exponent) * sigma_v**2
     return K
 
-def get_kernel_derivative(X_1, X_2, test_atom_idx):
-    vec = np.zeros((X_1.shape[-1],))
-    K = get_kernel(X_1, X_2)
-    vec = np.sum(-K[test_atom_idx,:,None]*(X_1[test_atom_idx,:] - X_2), axis=0)/length**2
+def get_kernel_derivative(X_test:np.ndarray, X_train:np.ndarray, K:np.ndarray, test_atom_idx:int):
+    """
+    Vectorized kernel derivative for all test atoms where X_test: (N_atoms_test, D) and X_train: (M, N_atoms_train, D)
+    """
+    M,_,D = X_2.shape
+    vec = np.zeros(M,D)
+    vec = - K[:, test_atom_idx, None, :] @ (X_test[None, None, test_atom_idx,:] - X_train) / length**2
 
     return vec
 
 
 k_ref_ref = get_kernel(X_2, X_2).sum()
 y_ref = np.asarray(energies[1]).item()
-regularizer = 1e-6  # Example diagonal noise + jitter
+regularizer = np.exp(log_noise)**2  # Example diagonal noise + jitter
 alpha = y_ref / (k_ref_ref + regularizer)
 
 force_0 = np.zeros(3)

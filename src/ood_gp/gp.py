@@ -219,8 +219,7 @@ class ExactGPRegressor(torch.nn.Module):
         Load a bundle only when its feature provenance is compatible
         """
         directory = Path(directory)
-        manifest = json.loads(
-            (directory / "manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if manifest["feature_manifest"] != expected_feature_manifest.to_dict():
             raise ValueError("GP bundle is incompatible with the feature manifest")
         model = cls(GPConfig(**manifest["gp_config"])).to(device)
