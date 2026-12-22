@@ -51,19 +51,20 @@ def get_kernel(X_test:np.ndarray, X_train:np.ndarray):
     """
     Vectorized kernel for 1 test struct: (N_atoms_test, D), train structs ndarray: (M, N_atoms_train, D)
     """
+    
     distances = X_test[None, :, None, :] - X_train[:, None, :, :]
     exponent = -0.5 * np.sum(distances**2, axis=-1)/length**2
-    K = np.exp(exponent) * sigma_v**2
+    K = np.exp(exponent) * sigma_v**2 #(M, N_atoms_test, N_atoms_train)
     return K
 
 def get_kernel_derivative(X_test:np.ndarray, X_train:np.ndarray, K:np.ndarray, test_atom_idx:int):
     """
     Vectorized kernel derivative for all test atoms where X_test: (N_atoms_test, D) and X_train: (M, N_atoms_train, D)
     """
-    M,_,D = X_2.shape
-    vec = np.zeros(M,D)
-    vec = - K[:, test_atom_idx, None, :] @ (X_test[None, None, test_atom_idx,:] - X_train) / length**2
 
+    #X_test[None, :, None, :] = (M, N_atoms_test, N_atoms_train, D) so we need X_train[:, None, :, :] to match dims
+    feature_differences = X_test[None, :, None, :] - X_train[:, None, :, :] 
+    vec = (-K[:, :, None, :] @ (feature_differences)).squeeze(axis=2) / length**2
     return vec
 
 
