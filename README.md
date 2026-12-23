@@ -5,17 +5,19 @@ End-to-end automated dataset creation and curation pipeline (configurable algori
 
 The full report can be found [here](https://drive.google.com/file/d/1jw-AT3L1ao2Id0WNQa0b654j_spL-ScU/view?usp=drive_link).
 
-## Packaged baseline
-
-The corrected SOAP/exact-GP baseline now lives in `src/ood_gp`; the original code is retained in `legacy/` as historical provenance. The scientific and data
-interfaces are documented in `docs/BASELINE_CONTRACT.md`.
-
 Install and run it with:
 
 ```bash
 python -m pip install -e ".[test]"
 python scripts/run_baseline.py configs/baseline_soap.yaml
 ```
+
+To evaluate forces, add `forces_key: forces` under `dataset` in the SOAP config
+and point it at an NPZ with force labels shaped `(frames, atoms, 3)`. The labels
+must use the declared energy units divided by the declared length units. The GP
+fits energies and predicts test forces from the -ve spatial grads of
+its energy mean vector (ie. -ve spatial grads of each test energy). `predictions.npz` adds `forces` and `force_target` in test frame
+order, and `run_manifest.json` reports force component MAE and RMSE.
 
 The example config expects an rMD17 NPZ dataset and an NPZ FPS descriptor cache
 under `data/`. The cache must contain `descriptors` and a row-aligned

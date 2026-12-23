@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, Sequence
+from typing import TYPE_CHECKING, Iterable, Iterator, Protocol, Sequence
 import json
 import numpy as np
 import torch
@@ -92,16 +92,14 @@ class SOAPFeatureExtractor:
     def __init__(self, config: SOAPConfig) -> None:
         self.config = config
 
-    def extract(self, structures: Sequence["Atoms"]) -> FeatureBatch:
-        if not structures:
-            raise ValueError("at least one structure is required")
+    def _make_soap(self):
         try:
             from dscribe.descriptors import SOAP
         except ImportError as exc:
             raise ImportError("SOAP extraction requires \
                               the optional runtime dependency dscribe") from exc
 
-        soap = SOAP(
+        return SOAP(
             species=list(self.config.species),
             n_max=self.config.n_max,
             l_max=self.config.l_max,
@@ -109,6 +107,21 @@ class SOAPFeatureExtractor:
             sigma=self.config.sigma,
             periodic=self.config.periodic)
         
+
+    def iter_position_jacobians(self, structures: Iterable["Atoms"]) -> Iterator[torch.Tensor]:
+        """
+        Yield raw SOAP spatial derivatives with axes (center, atom, 3, feature)
+        """
+        soap = self._make_soap()
+        for structure in structures:
+            derivatives = soap.derivatives(structure, centers=list(range(len(structure))), 
+                                           attach=True, return_descriptor=False)
+            yield torch.from_numpy(derivatives)
+
+    def extract(self, structures: Sequence["Atoms"]) -> FeatureBatch:
+        if not structures:
+            raise ValueError("at least one structure is required")
+        soap = self._make_soap()
         ###>>> Make the actual SOAP features
         batch_size = 32
         array = None

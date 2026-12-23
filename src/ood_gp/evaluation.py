@@ -1,5 +1,5 @@
 """
-Baseline energy prediction metrics
+Baseline energy and force prediction metrics
 """
 
 from __future__ import annotations
@@ -14,18 +14,35 @@ class BaselineMetrics:
     mean_standardized_absolute_error: float
     negative_log_predictive_density: float
     mean_standardized_log_likelihood: float
+    force_component_mae: float | None = None
+    force_component_rmse: float | None = None
 
 
 def evaluate_predictions(
     prediction: PredictionResult,
     targets: torch.Tensor,
-    target_normalization: NormalizationState) -> BaselineMetrics:
+    target_normalization: NormalizationState,
+    *,
+    forces: torch.Tensor | None = None,
+    force_targets: torch.Tensor | None = None,
+) -> BaselineMetrics:
 
-    mae, standardized_mae = mae(prediction, targets)
+    energy_mae, standardized_mae = mae(prediction, targets)
     nlpd = negative_log_predictive_density(prediction, targets)
     msll = mean_standardized_log_likelihood(prediction, targets, target_normalization)
 
-    return BaselineMetrics(mae, standardized_mae, nlpd, msll)
+    if forces is None and force_targets is None:
+        return BaselineMetrics(energy_mae, standardized_mae, nlpd, msll)
+    if forces is None or force_targets is None or forces.shape != force_targets.shape:
+        raise ValueError("force predictions and targets must have matching shapes")
+    force_error = forces - force_targets
+    if not torch.isfinite(force_error).all():
+        raise ValueError("force predictions and targets must be finite")
+    return BaselineMetrics(
+        energy_mae, standardized_mae, nlpd, msll,
+        force_component_mae=force_error.abs().mean().item(),
+        force_component_rmse=force_error.square().mean().sqrt().item(),
+    )
 
 
 def mae(

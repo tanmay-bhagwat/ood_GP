@@ -68,10 +68,18 @@ def run_baseline(config: Mapping[str, Any]) -> BaselineMetrics:
     output_directory.mkdir(parents=True, exist_ok=True)
 
     dataset_path = Path(dataset_config["path"])
+    forces_key = dataset_config.get("forces_key")
+    if forces_key is not None:
+        units = dataset_config["units"]
+        if units["force"] != f"{units['energy']}/{units['length']}":
+            raise ValueError("force units must match energy units divided by length units")
     LOGGER.info(f"Loading dataset from {dataset_path}")
     with np.load(dataset_path) as dataset:
         coordinates = dataset[dataset_config.get("coordinates_key", None)].copy()
         energies = dataset[dataset_config.get("energies_key", None)].copy()
+        if forces_key is not None and forces_key not in dataset.files:
+            raise ValueError(f"dataset is missing the configured force labels: {forces_key}")
+        force_labels = dataset[forces_key] if forces_key is not None else None
         try: 
             global_frame_indices = dataset["old_indices"].copy()
         except:
@@ -81,6 +89,8 @@ def run_baseline(config: Mapping[str, Any]) -> BaselineMetrics:
         raise ValueError("coordinates must have shape (frames, atoms, 3)")
     if len(coordinates) != len(energies):
         raise ValueError("coordinate and energy frame counts differ")
+    if force_labels is not None and force_labels.shape != coordinates.shape:
+        raise ValueError("force labels must match coordinates with shape (frames, atoms, 3)")
 
     symbols = list(dataset_config["symbols"])
     if len(symbols) != coordinates.shape[1]:
@@ -131,7 +141,8 @@ def run_baseline(config: Mapping[str, Any]) -> BaselineMetrics:
     all_targets = torch.as_tensor(energies, dtype=dtype, device=device)
     train_targets_raw = all_targets[[frame_row_mapping[i] for i in split.train]]
     validation_targets_raw = all_targets[[frame_row_mapping[i] for i in split.validation]]
-    test_targets_raw = all_targets[[frame_row_mapping[i] for i in split.test]]
+    test_rows = [frame_row_mapping[i] for i in split.test]
+    test_targets_raw = all_targets[test_rows]
     
     target_normalization = fit_target_normalization(train_targets_raw)
     train_y = target_normalization.transform(train_targets_raw)
@@ -163,9 +174,31 @@ def run_baseline(config: Mapping[str, Any]) -> BaselineMetrics:
     # Explicitly condition on training data after validation/model selection.
     model.condition(train_X, train_y)
     model.eval()
-    with torch.no_grad():
-        prediction = model.predict(test_X)
-    metrics = evaluate_predictions(prediction, test_y, target_normalization)
+    predicted_forces = force_targets = None
+    force_arrays = {}
+    if force_labels is None:
+        with torch.no_grad():
+            prediction = model.predict(test_X)
+    else:
+        LOGGER.info("Predicting forces for %d test structures", len(test_rows))
+        prediction, mean_gradient = model.predict_with_mean_gradient(test_X)
+        # Convert d(normalized energy)/d(normalized SOAP) to d(energy)/d(raw SOAP)
+        feature_scale = feature_normalization.std.cpu() + feature_normalization.epsilon
+        energy_scale = target_normalization.std.cpu() + target_normalization.epsilon
+        raw_gradient = mean_gradient.cpu() * energy_scale / feature_scale
+        structures = (Atoms(symbols=symbols, positions=coordinates[row]) for row in test_rows)
+        predicted_forces = torch.stack([
+            -(gradient[:, None, None, :] * jacobian).sum(dim=(0, 3))
+            for gradient, jacobian in zip(
+                raw_gradient, extractor.iter_position_jacobians(structures), strict=True)
+        ])
+        force_targets = torch.from_numpy(force_labels[test_rows])
+        force_arrays = {
+            "forces": predicted_forces.numpy(),
+            "force_target": force_targets.numpy(),
+        }
+    metrics = evaluate_predictions(
+        prediction, test_y, target_normalization, forces=predicted_forces, force_targets=force_targets)
 
     model.save(output_directory / "gp_bundle", train_batch.manifest)
     predictions_path = output_directory / "predictions.npz"
@@ -175,7 +208,8 @@ def run_baseline(config: Mapping[str, Any]) -> BaselineMetrics:
         target=test_y.detach().cpu().numpy(),
         mean=prediction.mean.detach().cpu().numpy(),
         variance=prediction.variance.detach().cpu().numpy(),
-        noise_variance=float(prediction.noise_variance.detach().cpu()))
+        noise_variance=float(prediction.noise_variance.detach().cpu()),
+        **force_arrays)
     
     normalization_path = output_directory / "normalization.npz"
     np.savez_compressed(

@@ -1,5 +1,8 @@
+"""
+Compare the NumPy force calculation with labels on four benzene frames
+"""
+
 from ase import Atoms
-from ase.calculators.singlepoint import SinglePointCalculator
 import numpy as np
 
 from dscribe.descriptors import SOAP
@@ -9,13 +12,13 @@ from dscribe.descriptors import SOAP
 ################# Predefined parameters ############################
 
 soap = SOAP(
-    species=["C"]*6+["H"]*6,
+    species=["C", "H"],
     n_max=12,
     l_max=8,
     r_cut=6.0,
     sigma=0.75,
-    periodic=False
-)
+    periodic=False)
+
 log_length = -1.09
 length = np.exp(log_length)
 log_sigma_v = 3.0
@@ -24,28 +27,31 @@ log_noise = -6.0
 
 ####################################################################
 
+train_rows = [1, 2]
+test_rows = [0, 3]
+symbols = ["C"] * 6 + ["H"] * 6
+
 with np.load("data/rmd17_benzene.npz") as dataset:
     coordinates = dataset["coords"]
-    energies = dataset["energies"]
-    forces = dataset["forces"]
-    symbols = ["C"]*6 +["H"]*6
-    structures = [Atoms(symbols=symbols, positions=coordinates[i, ...]) for i in range(coordinates.shape[0]) if i<4]
-    for i in range(len(structures)):
-        calc = SinglePointCalculator(structures[i], forces=forces[i,...], energy=energies[i])
-        structures[i].calc = calc
+    if len(coordinates) <= max(train_rows + test_rows):
+        raise ValueError("the force trial requires at least four structures")
+    y_ref = np.asarray(dataset["energies"][train_rows]).reshape(-1)
+    force_targets = dataset["forces"][test_rows]
 
+train_structures = [Atoms(symbols=symbols, positions=coordinates[row]) for row in train_rows]
+test_structures = [Atoms(symbols=symbols, positions=coordinates[row]) for row in test_rows]
+X_train = soap.create(train_structures)
+derivatives, X_test = soap.derivatives(test_structures, 
+                                       centers=[list(range(len(symbols))) for _ in test_rows], 
+                                       return_descriptor=True, attach=True)
 
-derivatives, descriptors = soap.derivatives(list(structures), return_descriptor=True, attach=True)
-print(derivatives.shape, descriptors.shape)
-
-X_1 = descriptors[0,...]
-X_2 = descriptors[1,...]
-X_3 = descriptors[2,...]
-
-print(derivatives[0,0,0,:,:])
-
-N_at, D = X_1.shape
-# print(X_1[0,48])
+####################################################################
+# Built up the vectorized ops over several commits. Started with the naive loop solutions.
+# First, use None/np.newaxis to broadcast one operand across another as needed. 
+# Remember that np.newaxis expands dims as (M, N, None, P) => (M, N, 1, P) which allows broadcasting.
+# Second, match dims properly after every op. All ops mainly occur over the last two dims, rest all dims just carry all matrices
+# See first few commits for more
+#################################################################### 
 
 def get_kernel(X_test:np.ndarray, X_train:np.ndarray):
     """
@@ -64,46 +70,25 @@ def get_kernel_derivative(X_test:np.ndarray, X_train:np.ndarray, K:np.ndarray):
     Returns feature gradients: (P, M, N_atoms_test, D)
     """
 
-    if X_test.ndim == 2:
-        X_test = X_test[None, ...]
-    if X_train.ndim == 2:
-        X_train = X_train[None, ...]
-
-    K = get_kernel(X_test, X_train)
-
-    #X_test[:, None, :, None, :] = (P, M, N_atoms_test, N_atoms_train, D) so we need X_train[None, :, None, :, :] to match dims
     feature_differences = X_test[:, None, :, None, :] - X_train[None, :, None, :, :] #(P, M, N_atoms_test, N_atoms_train, D)
     features_grad = (-K[..., None, :] @ (feature_differences)).squeeze(axis=-2) / length**2 #K shape now -> (P, M, N_atoms_test, 1, N_atoms_train)
     return features_grad
 
-X_train = np.stack([X_2, X_3], axis=0)
-X_test = X_1
 K_ref_ref = get_kernel(X_train, X_train).sum(axis=(-2,-1))
-K_ref_ref = K_ref_ref + (np.exp(log_noise)**2 + 1e-6) * np.eye(K_ref_ref.shape)
-y_ref = np.asarray(energies)
-
-L = np.linalg.cholesky(K_ref_ref)
+regularizer = np.exp(log_noise) + 1e-6
+L = np.linalg.cholesky(K_ref_ref + regularizer * np.eye(len(train_rows)))
 x = np.linalg.solve(L, y_ref)
 alpha = np.linalg.solve(L.T, x).reshape(1,-1,1,1)
 
-force_0 = np.zeros(3)
 K_test_ref = get_kernel(X_test, X_train)
-
-dk_dx = get_kernel_derivative(X_test, X_train)
+dk_dx = get_kernel_derivative(X_test, X_train, K_test_ref)
 dE_dx = (dk_dx * alpha).sum(axis=1)
 
 contributions = dE_dx[:, :, None, None, :] * derivatives
 forces = -contributions.sum(axis=(1, 4))
 
-# print(force_0, structures[0].get_forces()[0,:])
-
-# X_1hpos = X_1.copy()
-# X_1hpos[0,48] += 0.01
-
-# X_1hneg = X_1.copy()
-# X_1hneg[0,48] -= 0.01
-
-# pred_Ehpos = get_kernel(X_1hpos, X_2).sum() * alpha
-# pred_Ehneg = get_kernel(X_1hneg, X_2).sum() * alpha
-
-# print((pred_Ehpos - pred_Ehneg)/0.02, get_kernel_derivative(X_1, X_2, 0)[48] *alpha)
+errors = forces - force_targets
+print(f"Predicted forces for rows {test_rows}: {forces.shape}")
+print("First test atom: predicted", forces[0, 0], "reference", force_targets[0, 0])
+print(f"Force component MAE: {np.abs(errors).mean():.8g} kcal/mol/angstrom")
+print(f"Force component RMSE: {np.sqrt(np.mean(errors**2)):.8g} kcal/mol/angstrom")

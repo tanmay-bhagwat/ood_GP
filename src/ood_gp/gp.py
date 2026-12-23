@@ -188,6 +188,30 @@ class ExactGPRegressor(torch.nn.Module):
             noise_variance=noise)
     
 
+    @torch.no_grad()
+    def predict_with_mean_gradient(self, test_features: torch.Tensor) -> tuple[PredictionResult, torch.Tensor]:
+        """
+        Return energy predictions E, the mean gradient for each query structure's features (\partial E/partial x)
+        """
+        prediction = self.predict(test_features)
+        train_features, _ = self._require_training_data()
+        assert self._alpha is not None
+        mean_gradient = torch.zeros_like(test_features)
+        block_size = self.config.block_size
+
+        for row, features in enumerate(test_features.split(1)):
+            query = features.detach().requires_grad_()
+            # Keep one query and one training block in the gradient graph at a time.
+            for start in range(0, len(train_features), block_size):
+                end = start + block_size
+                with torch.enable_grad():
+                    cross_kernel = self.kernel.full_kernel(query, train_features[start:end])
+                    weighted_mean = cross_kernel.double() @ self._alpha[start:end] #This is just E_* = \vec{k}(x_*,X) @ \alpha
+                    (gradient,) = torch.autograd.grad(weighted_mean.sum(), query) #This is \frac{\partial E_*}{\partial x_{*,row}}
+                mean_gradient[row] += gradient[0]
+        return prediction, mean_gradient
+
+
     def save(self, directory: Path, feature_manifest: FeatureManifest) -> None:
         """
         Save model tensors and a JSON compatibility manifest
