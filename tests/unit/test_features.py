@@ -80,7 +80,8 @@ def test_featurecache_validate() -> None:
         frame_indices=frame_indices_size_mismatch,
         manifest=manifest,
         source_dataset_sha256="xx")
-    pytest.raises(ValueError, size_mismatch_cache.validate(fake_dataset_size))
+    with pytest.raises(ValueError):
+        size_mismatch_cache.validate(fake_dataset_size)
 
     frame_indices_neg_indices = np.array([-1, 3, 4, 9]) ## Fails, index < 0
     neg_indices_cache = FeatureCache(
@@ -88,15 +89,8 @@ def test_featurecache_validate() -> None:
         frame_indices=frame_indices_neg_indices,
         manifest=manifest,
         source_dataset_sha256="xx")
-    pytest.raises(ValueError, neg_indices_cache.validate(fake_dataset_size))
-
-    frame_indices_idx_exceeds_dataset_size = np.array([17, 30, 4, 9]) ## Fails, index > fake_dataset_size
-    idx_exceeds_dataset_size_cache = FeatureCache(
-        values=values,
-        frame_indices=frame_indices_idx_exceeds_dataset_size,
-        manifest=manifest,
-        source_dataset_sha256="xx")
-    pytest.raises(ValueError, idx_exceeds_dataset_size_cache.validate(fake_dataset_size))
+    with pytest.raises(ValueError):
+        neg_indices_cache.validate(fake_dataset_size)
 
     frame_indices_duplicate_idxs = np.array([2, 2, 5, 6]) ## Fails, non-unique elements
     duplicate_idxs_cache = FeatureCache(
@@ -104,9 +98,11 @@ def test_featurecache_validate() -> None:
         frame_indices=frame_indices_duplicate_idxs,
         manifest=manifest,
         source_dataset_sha256="xx")
-    pytest.raises(ValueError, duplicate_idxs_cache.validate(fake_dataset_size))
+    with pytest.raises(ValueError):
+        duplicate_idxs_cache.validate(fake_dataset_size)
 
-    frame_indices = np.array([17, 4, 22, 9]) ## Max index here must be len(dataset_size)-1
+    # Global frame IDs can exceed the number of rows in a dataset subset.
+    frame_indices = np.array([17, 30, 4, 9])
 
     cache = FeatureCache(
         values=values,
@@ -115,6 +111,8 @@ def test_featurecache_validate() -> None:
         source_dataset_sha256="xx")
     
     cache.validate(fake_dataset_size)
+    with pytest.raises(ValueError, match="fall outside the dataset"):
+        cache.validate(dataset_size=3)
 
 
 def test_featurecache_select():

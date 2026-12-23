@@ -191,7 +191,7 @@ class ExactGPRegressor(torch.nn.Module):
     @torch.no_grad()
     def predict_with_mean_gradient(self, test_features: torch.Tensor) -> tuple[PredictionResult, torch.Tensor]:
         """
-        Return energy predictions E, the mean gradient for each query structure's features (\partial E/partial x)
+        Return energy predictions and the gradient of each mean with respect to its query features.
         """
         prediction = self.predict(test_features)
         train_features, _ = self._require_training_data()
